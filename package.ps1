@@ -42,7 +42,9 @@ New-Item -ItemType Directory -Force $instDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
 $exe = Join-Path $instDir "ZTL-Windows-$Version.exe"
 $vi = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-if ($vi.ProductName -ne $env_.TEXT -or $vi.ProductVersion -ne $Version) { throw "installer names product '$($vi.ProductName)' $($vi.ProductVersion)" }
+# Inno Setup pads its version strings with trailing spaces (it patches a fixed-size resource).
+if ($vi.ProductName.Trim() -ne $env_.TEXT -or $vi.ProductVersion.Trim() -ne $Version) { throw "installer names product '$($vi.ProductName)' $($vi.ProductVersion)" }
+Write-Host "Installer product: '$($vi.ProductName.Trim())' $($vi.ProductVersion.Trim()) (padded to $($vi.ProductName.Length) characters by Inno Setup)"
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$exe.sha256", "$hash  ZTL-Windows-$Version.exe`n")
 Write-Host "Installer: $exe ($((Get-Item $exe).Length) bytes) sha256 $hash"
