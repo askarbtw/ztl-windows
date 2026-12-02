@@ -1,0 +1,2 @@
+# UTF-16LE with BOM and CRLF: never let git touch its bytes.
+*.klc binary

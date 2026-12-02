@@ -1,0 +1,284 @@
+# Builds ZTL-Windows-<version>.exe from "Tork Latin.klc" and tests it on GitHub's
+# Windows machines (x64 and ARM64). No secrets unless signing; read-only token;
+# actions pinned to commits; nothing downloaded by the build itself.
+#
+#   build --+--------------------------+-- package -- test-x64 + test-arm --+-- installer       (unsigned)
+#           +-- sign-payload (SignPath) +                                    +-- sign-installer  (SignPath)
+#
+# Signing runs only when started by hand with "sign" ticked, and only once the
+# repository has the SIGNPATH_* variables and the SIGNPATH_API_TOKEN secret (README,
+# Code signing policy). Every signing request is then approved by hand on SignPath.
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: 'Sign with SignPath (needs approval on SignPath)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # A push never cancels a hand-started (signing) run waiting for approval.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    outputs:
+      payload-id: ${{ steps.payload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generator tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build the layout files and the helper
+        run: ./build.ps1 -Out out -NoPackage
+
+      - name: Tables (amd64, x86, wow64)
+        run: ./ci/test-tables.ps1 -Out out -Which amd64,x86,wow64
+
+      - name: Upload build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: out/
+          retention-days: 14
+
+      # The files the installer ships, for SignPath (artifact configuration signing/payload.xml).
+      - name: Upload the files to sign
+        id: payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payload-unsigned
+          path: |
+            out/dll/amd64/kbdztl.dll
+            out/dll/x86/kbdztl.dll
+            out/dll/wow64/kbdztl.dll
+            out/dll/arm64/kbdztl.dll
+            out/tools/x86/ztlsetup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  sign-payload:
+    name: Sign the layout files (SignPath)
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.sign && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Submit the signing request
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: payload
+          github-artifact-id: ${{ needs.build.outputs.payload-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3000
+          output-artifact-directory: signed
+
+      - name: Upload the signed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payload-signed
+          path: signed/
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Package
+    needs: [build, sign-payload]
+    if: always() && needs.build.result == 'success' && (needs.sign-payload.result == 'success' || needs.sign-payload.result == 'skipped')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    outputs:
+      installer-id: ${{ steps.installer.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: out
+
+      - name: Download the signed files over the unsigned ones
+        if: needs.sign-payload.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: payload-signed
+          path: out
+
+      - name: Build the installer
+        env:
+          SIGNED: ${{ needs.sign-payload.result == 'success' }}
+        run: |
+          if ($env:SIGNED -eq 'true') { ./package.ps1 -Out out -RequireSigned } else { ./package.ps1 -Out out }
+
+      - name: Upload dist (what the tests install)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: out/
+          retention-days: 14
+
+      - name: Upload the installer (for signing)
+        id: installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-unsigned
+          path: out/installer/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  test-x64:
+    name: Test on x64
+    needs: package
+    if: always() && needs.package.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: out
+
+      - name: Install, type, reinstall, uninstall
+        run: ./ci/test-installer.ps1 -Out out -Harness x64,x86
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-x64
+          path: out/results/
+          retention-days: 14
+
+  test-arm:
+    name: Measure and test on ARM64
+    needs: package
+    if: always() && needs.package.result == 'success'
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: out
+
+      - name: Generator tests
+        run: python -m unittest discover -s tests
+
+      - name: Tables (arm64)
+        run: ./ci/test-tables.ps1 -Out out -Which arm64
+
+      - name: ARM measurements (DESIGN.md)
+        continue-on-error: true
+        run: ./ci/measure-arm.ps1 -Out out
+
+      - name: Install, type, reinstall, uninstall
+        run: ./ci/test-installer.ps1 -Out out -Harness arm64,x64,x86
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-arm64
+          path: out/results/
+          retention-days: 14
+
+  installer:
+    name: Tested installer
+    needs: [package, test-x64, test-arm]
+    if: always() && needs.test-x64.result == 'success' && needs.test-arm.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download dist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: out
+
+      - name: Check the checksum
+        run: cd out/installer && sha256sum -c ./*.sha256
+
+      - name: Upload the tested installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ZTL-Windows-installer
+          path: out/installer/
+          retention-days: 30
+
+  sign-installer:
+    name: Sign the installer (SignPath)
+    needs: [package, sign-payload, test-x64, test-arm]
+    if: always() && needs.sign-payload.result == 'success' && needs.test-x64.result == 'success' && needs.test-arm.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Submit the signing request
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ needs.package.outputs.installer-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3000
+          output-artifact-directory: signed
+
+      - name: Checksum
+        run: |
+          cd signed
+          for f in *.exe; do sha256sum "$f" > "$f.sha256"; done
+          cat ./*.sha256
+
+      - name: Upload the signed installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ZTL-Windows-installer-signed
+          path: signed/
+          if-no-files-found: error
+          retention-days: 30

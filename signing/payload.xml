@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "payload": the files the installer ships.
+     The artifact is the ZIP that the workflow's "Upload the files to sign" step makes.
+     Change product-version together with VERSION in "Tork Latin.klc". -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file-set product-name="Törk Latin" product-version="2.0">
+      <include path="dll/amd64/kbdztl.dll" />
+      <include path="dll/x86/kbdztl.dll" />
+      <include path="dll/wow64/kbdztl.dll" />
+      <include path="dll/arm64/kbdztl.dll" />
+      <include path="tools/x86/ztlsetup.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>
