@@ -92,6 +92,10 @@ tests that name the letter in `tests/test_klc.py`, and open a pull request.
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
+**Status:** the project is applying to SignPath Foundation. Until it is accepted,
+releases are not signed: Windows shows a SmartScreen warning ("More info", then "Run
+anyway"), and PCs with Smart App Control switched on cannot run the installer.
+
 - **What is signed:** the files the installer ships (`kbdztl.dll` for each processor,
   `ztlsetup.exe`) and the installer itself, `ZTL-Windows-<version>.exe`. All are built
   from this repository by the workflow above, on GitHub-hosted machines. Inno Setup's
